@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Inventario</title>
+<meta name="description" content="Inventario público en vivo: productos y disponibilidad, sin precios.">
+<style>
+  :root{
+    --bg:#0f1115; --card:#1a1d24; --card2:#22262f; --text:#f2f3f5; --muted:#9aa3af;
+    --accent:#4f8cff; --red:#ff5252; --green:#3ddc84; --border:#2a2e37;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent}
+  body{margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+       background:var(--bg); color:var(--text)}
+  header{position:sticky; top:0; z-index:10; background:rgba(15,17,21,.95); backdrop-filter:blur(8px);
+         padding:14px 16px 10px; border-bottom:1px solid var(--border)}
+  h1{font-size:20px; margin:0 0 2px}
+  .sub{color:var(--muted); font-size:13px; margin:0 0 10px}
+  .sub b{color:var(--green); font-weight:600}
+  #buscar{width:100%; padding:11px 14px; border-radius:12px; border:1px solid var(--border);
+          background:var(--card); color:var(--text); font-size:16px; outline:none}
+  #buscar:focus{border-color:var(--accent)}
+  .tabs{display:flex; gap:8px; overflow-x:auto; padding:12px 16px 4px; scrollbar-width:none}
+  .tabs::-webkit-scrollbar{display:none}
+  .tab{flex:0 0 auto; padding:8px 14px; border-radius:999px; border:1px solid var(--border);
+       background:var(--card); color:var(--muted); font-size:14px; cursor:pointer}
+  .tab.on{background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600}
+  .chips{display:flex; gap:8px; overflow-x:auto; padding:8px 16px 4px; scrollbar-width:none}
+  .chips::-webkit-scrollbar{display:none}
+  .chip{flex:0 0 auto; padding:6px 12px; border-radius:999px; border:1px solid var(--border);
+        background:transparent; color:var(--muted); font-size:13px; cursor:pointer}
+  .chip.on{border-color:var(--accent); color:var(--accent); font-weight:600}
+  main{padding:10px 16px 40px; max-width:860px; margin:0 auto}
+  .grid{display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:10px}
+  .card{background:var(--card); border:1px solid var(--border); border-radius:14px; padding:14px}
+  .card h3{margin:0 0 8px; font-size:15px; line-height:1.35; font-weight:600; word-break:break-word}
+  .stock{font-size:13px; color:var(--green); font-weight:600}
+  .stock.out{color:var(--red)}
+  .wa{display:inline-block; margin-top:10px; padding:8px 12px; border-radius:10px; background:#25d366;
+      color:#07351a; font-size:13px; font-weight:700; text-decoration:none}
+  .vacio{color:var(--muted); text-align:center; padding:36px 0; font-size:15px}
+  .aviso{display:none; margin:0 16px; padding:9px 12px; border-radius:10px; background:var(--card2);
+         color:var(--muted); font-size:13px; text-align:center}
+  footer{color:var(--muted); font-size:12px; text-align:center; padding:0 16px 28px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Inventario</h1>
+  <p class="sub" id="resumen">Cargando…</p>
+  <input id="buscar" type="search" placeholder="Buscar producto…" autocomplete="off">
+</header>
+
+<div class="tabs" id="tabs">
+  <button class="tab on" data-tab="todos">Todos</button>
+  <button class="tab" data-tab="mas">Más vendidos</button>
+  <button class="tab" data-tab="nov">Novedades</button>
+  <button class="tab" data-tab="ago">Agotados</button>
+</div>
+<div class="chips" id="chips"></div>
+<p class="aviso" id="aviso">Sin conexión: mostrando la última copia guardada.</p>
+<main><div class="grid" id="grid"></div><p class="vacio" id="vacio" style="display:none">No se encontraron productos.</p></main>
+<footer>El inventario se actualiza automáticamente cada 10 minutos.</footer>
+
+<script>
+"use strict";
+// Dirección pública del inventario (la misma que usa la app). Sin claves, sin precios.
+var FEED_URL = "https://gist.githubusercontent.com/migeabr233/dad09aacf81f0ee1acc3de3a51f90092/raw/feed.json";
+// Número de WhatsApp de contacto. Vacío = el botón no se muestra (igual que en la app).
+var WHATSAPP_NUMBER = "";
+
+var datos = null, tab = "todos", categoria = "Todas", texto = "";
+var CACHE_KEY = "inventario_feed_v1";
+
+function categoriaDe(nombre){
+  var p = (nombre || "").trim().split(/\s+/);
+  return p.length ? p[0] : "Otros";
+}
+function haceMinutos(iso){
+  var t = Date.parse(iso); if (isNaN(t)) return "";
+  var min = Math.max(0, Math.round((Date.now() - t) / 60000));
+  if (min < 1) return "ahora mismo";
+  if (min === 1) return "hace 1 minuto";
+  if (min < 60) return "hace " + min + " minutos";
+  var h = Math.floor(min / 60);
+  return h === 1 ? "hace 1 hora" : "hace " + h + " horas";
+}
+function listaActual(){
+  if (!datos) return [];
+  var g = datos.grupos || [];
+  if (tab === "mas"){ var s = {}; (datos.mas_vendidos||[]).forEach(function(id){ s[id]=1; }); g = g.filter(function(x){ return s[x.id]; }); }
+  if (tab === "nov"){ var s2 = {}; (datos.novedades||[]).forEach(function(id){ s2[id]=1; }); g = g.filter(function(x){ return s2[x.id]; }); }
+  if (tab === "ago"){ g = g.filter(function(x){ return x.stock <= 0; }); }
+  if (categoria !== "Todas"){ g = g.filter(function(x){ return categoriaDe(x.nombre) === categoria; }); }
+  if (texto){ var q = texto.toLowerCase(); g = g.filter(function(x){ return x.nombre.toLowerCase().indexOf(q) >= 0; }); }
+  return g;
+}
+function pintarChips(){
+  var conteo = {};
+  (datos.grupos || []).forEach(function(x){ var c = categoriaDe(x.nombre); conteo[c] = (conteo[c]||0) + 1; });
+  var cats = Object.keys(conteo).sort(function(a,b){ return conteo[b] - conteo[a]; });
+  var html = '<button class="chip' + (categoria === "Todas" ? " on" : "") + '" data-cat="Todas">Todas</button>';
+  cats.forEach(function(c){
+    html += '<button class="chip' + (categoria === c ? " on" : "") + '" data-cat="' + c.replace(/"/g,"&quot;") + '">' + c + "</button>";
+  });
+  document.getElementById("chips").innerHTML = html;
+  Array.prototype.forEach.call(document.querySelectorAll(".chip"), function(b){
+    b.addEventListener("click", function(){ categoria = b.getAttribute("data-cat"); pintarChips(); pintar(); });
+  });
+}
+function pintar(){
+  var g = listaActual();
+  var grid = document.getElementById("grid");
+  document.getElementById("vacio").style.display = g.length ? "none" : "block";
+  var html = "";
+  g.forEach(function(x){
+    var agotado = x.stock <= 0;
+    html += '<div class="card"><h3>' + x.nombre.replace(/</g,"&lt;") + "</h3>" +
+      (agotado ? '<span class="stock out">Agotado</span>'
+               : '<span class="stock">Disponible: ' + x.stock + "</span>");
+    if (WHATSAPP_NUMBER){
+      html += '<br><a class="wa" target="_blank" rel="noopener" href="https://wa.me/' + WHATSAPP_NUMBER +
+              '?text=' + encodeURIComponent("Hola, me interesa: " + x.nombre) + '">Pedir por WhatsApp</a>';
+    }
+    html += "</div>";
+  });
+  grid.innerHTML = html;
+  document.getElementById("resumen").innerHTML =
+    "<b>" + datos.total_grupos + " productos</b> · " + datos.con_stock + " con stock · actualizado " + haceMinutos(datos.actualizado_en);
+}
+function aplicar(d, guardado){
+  datos = d;
+  document.getElementById("aviso").style.display = guardado ? "block" : "none";
+  pintarChips(); pintar();
+}
+function cargar(){
+  fetch(FEED_URL, { cache: "no-store" })
+    .then(function(r){ if (!r.ok) throw new Error("feed"); return r.json(); })
+    .then(function(d){
+      try { localStorage.setItem(CACHE_KEY, JSON.stringify(d)); } catch(e){}
+      aplicar(d, false);
+    })
+    .catch(function(){
+      try {
+        var c = localStorage.getItem(CACHE_KEY);
+        if (c){ aplicar(JSON.parse(c), true); return; }
+      } catch(e){}
+      document.getElementById("resumen").textContent = "No se pudo cargar el inventario. Revisa tu conexión.";
+    });
+}
+Array.prototype.forEach.call(document.querySelectorAll(".tab"), function(b){
+  b.addEventListener("click", function(){
+    tab = b.getAttribute("data-tab");
+    Array.prototype.forEach.call(document.querySelectorAll(".tab"), function(o){ o.classList.remove("on"); });
+    b.classList.add("on"); pintar();
+  });
+});
+document.getElementById("buscar").addEventListener("input", function(e){ texto = e.target.value.trim(); pintar(); });
+cargar();
+setInterval(cargar, 5 * 60 * 1000); // refresca sola mientras la página está abierta
+</script>
+</body>
+</html>
